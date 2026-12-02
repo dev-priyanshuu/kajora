@@ -1,17 +1,22 @@
 import { NextResponse } from 'next/server';
 import { get } from '@/lib/db';
-import { fileUrl } from '@/lib/files';
+import { advance } from '@/lib/worker';
+import { publicError } from '@/lib/publicError';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
-/** Public status endpoint. The id is an unguessable UUID; no cost or internal data is exposed. */
+/** Public status endpoint. The id is an unguessable UUID; no cost or internal data is exposed. Polling also drives the job forward. */
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const r = get<any>('SELECT status, stage, error, output_file FROM requests WHERE id = ?', id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  await advance(id).catch(() => {});
+  const r = await get<{ status: string; stage: string; output_url: string | null; error: string | null }>(
+    'SELECT status, stage, output_url, error FROM requests WHERE id = ?', id);
   if (!r) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   return NextResponse.json({
     status: r.status, stage: r.stage,
-    error: r.status === 'failed' ? 'We could not process this video. Please try again with a different clip, or contact us.' : null,
-    outputUrl: r.status === 'done' ? fileUrl('outputs', r.output_file) : null,
+    error: r.status === 'failed' ? publicError(r.error) : null,
+    outputUrl: r.status === 'done' ? r.output_url : null,
   });
 }

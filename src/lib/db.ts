@@ -1,60 +1,64 @@
-import { DatabaseSync } from 'node:sqlite';
-import fs from 'node:fs';
-import path from 'node:path';
+import { neon } from '@neondatabase/serverless';
 import bcrypt from 'bcryptjs';
 
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
-for (const d of ['', 'inputs', 'outputs', 'furniture']) fs.mkdirSync(path.join(DATA_DIR, d), { recursive: true });
+/**
+ * Postgres (Neon) access. SQL is written with `?` placeholders and converted to $1, $2, ...
+ * Timestamps are stored as ISO-8601 text; counts/sums must be cast (::int / ::float8) because Postgres returns bigint/numeric as strings.
+ */
+const g = globalThis as unknown as { __sql?: ReturnType<typeof neon>; __ready?: Promise<void> };
 
-const g = globalThis as unknown as { __db?: DatabaseSync };
+function client() {
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  if (!url) throw new Error('DATABASE_URL is not set. Add a Neon Postgres database to the Vercel project (Storage tab) and redeploy.');
+  return (g.__sql ??= neon(url));
+}
+const toPg = (sql: string) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 
-function open(): DatabaseSync {
-  const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS admins (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL,
-      password_hash TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS furniture (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-      image_file TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS furniture_images (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, furniture_id INTEGER NOT NULL REFERENCES furniture(id) ON DELETE CASCADE,
-      file TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS requests (
-      id TEXT PRIMARY KEY, user_name TEXT NOT NULL, phone TEXT NOT NULL,
-      furniture_id INTEGER, furniture_name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
-      input_file TEXT NOT NULL, output_file TEXT,
-      status TEXT NOT NULL DEFAULT 'queued', stage TEXT NOT NULL DEFAULT 'Waiting in queue', error TEXT,
-      prompt TEXT, model TEXT, resolution TEXT, duration INTEGER, job_id TEXT,
-      cost REAL, est_low REAL, est_high REAL, ip TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')), started_at TEXT, completed_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_requests_created ON requests(created_at);
-    CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
-  `);
-  if (!(db.prepare('PRAGMA table_info(furniture_images)').all() as { name: string }[]).some((c) => c.name === 'cutout_file'))
-    db.exec('ALTER TABLE furniture_images ADD COLUMN cutout_file TEXT');
-  db.exec(`INSERT INTO furniture_images (furniture_id, file, position)
-    SELECT id, image_file, 0 FROM furniture WHERE id NOT IN (SELECT furniture_id FROM furniture_images)`);
-  const has = db.prepare('SELECT COUNT(*) AS n FROM admins').get() as { n: number };
-  if (has.n === 0) {
-    db.prepare('INSERT INTO admins (email, password_hash, is_default) VALUES (?, ?, 1)')
-      .run('admin@test.com', bcrypt.hashSync('Admin@123', 10));
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS admins (id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, is_default INT NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS furniture (
+     id SERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '',
+     active INT NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS furniture_images (
+     id SERIAL PRIMARY KEY, furniture_id INT NOT NULL REFERENCES furniture(id) ON DELETE CASCADE,
+     url TEXT NOT NULL, cutout_url TEXT, position INT NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS requests (
+     id TEXT PRIMARY KEY, user_name TEXT NOT NULL, phone TEXT NOT NULL, furniture_id INT, furniture_name TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT '', input_url TEXT NOT NULL, input_duration REAL, input_width INT, input_height INT,
+     output_url TEXT, status TEXT NOT NULL DEFAULT 'queued', stage TEXT NOT NULL DEFAULT 'Waiting in queue', error TEXT,
+     prompt TEXT, model TEXT, resolution TEXT, duration INT, job_id TEXT, cost DOUBLE PRECISION, est_low DOUBLE PRECISION, est_high DOUBLE PRECISION,
+     ip TEXT, lock_until TEXT, checked_at TEXT, created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS idx_requests_created ON requests(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status)`,
+  `CREATE TABLE IF NOT EXISTS hits (key TEXT NOT NULL, at BIGINT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_hits_key ON hits(key, at)`,
+];
+
+async function init() {
+  const sql = client();
+  for (const stmt of SCHEMA) await sql.query(stmt);
+  const n = (await sql.query('SELECT COUNT(*)::int AS n FROM admins')) as { n: number }[];
+  if (n[0]!.n === 0) {
+    await sql.query('INSERT INTO admins (email, password_hash, is_default) VALUES ($1, $2, 1) ON CONFLICT (email) DO NOTHING',
+      ['admin@test.com', bcrypt.hashSync('Admin@123', 10)]);
   }
-  return db;
 }
 
-export function db(): DatabaseSync {
-  return (g.__db ??= open());
+function ready() {
+  return (g.__ready ??= init().catch((e) => { g.__ready = undefined; throw e; }));
 }
 
-export const all = <T = any>(sql: string, ...p: any[]) => db().prepare(sql).all(...p) as T[];
-export const get = <T = any>(sql: string, ...p: any[]) => db().prepare(sql).get(...p) as T | undefined;
-export const run = (sql: string, ...p: any[]) => db().prepare(sql).run(...p);
+export const nowIso = () => new Date().toISOString();
+
+export async function all<T = any>(sql: string, ...p: any[]): Promise<T[]> {
+  await ready();
+  return (await client().query(toPg(sql), p)) as T[];
+}
+export async function get<T = any>(sql: string, ...p: any[]): Promise<T | undefined> {
+  return (await all<T>(sql, ...p))[0];
+}
+/** For INSERT/UPDATE/DELETE. Add RETURNING to get rows back. */
+export async function run(sql: string, ...p: any[]): Promise<any[]> {
+  return all(sql, ...p);
+}

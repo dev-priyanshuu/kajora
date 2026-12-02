@@ -1,12 +1,14 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import { upload } from '@vercel/blob/client';
+import { MIN_PIXELS, isHevc, toH264, upscaleTarget } from './convertVideo';
 
 interface Item { id: number; name: string; description: string; images: string[] }
 interface Status { status: 'queued' | 'processing' | 'done' | 'failed'; stage: string; error: string | null; outputUrl: string | null }
 
 const KEY = 'roomstager:request';
 
-export function RequestFlow({ furniture }: { furniture: Item[] }) {
+export function RequestFlow({ furniture, maxSeconds }: { furniture: Item[]; maxSeconds: number }) {
   const [requestId, setRequestId] = useState<string | null>(null);
 
   // Resume tracking after a refresh.
@@ -15,10 +17,27 @@ export function RequestFlow({ furniture }: { furniture: Item[] }) {
   const start = (id: string) => { setRequestId(id); try { localStorage.setItem(KEY, id); } catch { /* ignore */ } };
   const reset = () => { setRequestId(null); try { localStorage.removeItem(KEY); } catch { /* ignore */ } };
 
-  return requestId ? <Tracker id={requestId} onReset={reset} /> : <Form furniture={furniture} onCreated={start} />;
+  return requestId ? <Tracker id={requestId} onReset={reset} /> : <Form furniture={furniture} maxSeconds={maxSeconds} onCreated={start} />;
 }
 
-function Form({ furniture, onCreated }: { furniture: Item[]; onCreated: (id: string) => void }) {
+type Meta = { duration: number; width: number; height: number };
+const TYPES: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/x-m4v', mov: 'video/quicktime', webm: 'video/webm' };
+
+/** Reads duration and size in the browser (the server has no ffmpeg). */
+function readMeta(file: File): Promise<{ duration: number; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    const done = (fn: () => void) => { URL.revokeObjectURL(url); fn(); };
+    const timer = setTimeout(() => done(() => reject(new Error('Could not read this video. Please try an MP4 file.'))), 15000);
+    v.preload = 'metadata'; v.muted = true;
+    v.onloadedmetadata = () => { clearTimeout(timer); done(() => resolve({ duration: v.duration, width: v.videoWidth, height: v.videoHeight })); };
+    v.onerror = () => { clearTimeout(timer); done(() => reject(new Error('Could not read this video. Please try an MP4 (H.264) file.'))); };
+    v.src = url;
+  });
+}
+
+function Form({ furniture, maxSeconds, onCreated }: { furniture: Item[]; maxSeconds: number; onCreated: (id: string) => void }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [note, setNote] = useState('');
@@ -28,26 +47,59 @@ function Form({ furniture, onCreated }: { furniture: Item[]; onCreated: (id: str
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
   const [pct, setPct] = useState<number | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'checking' | 'converting' | 'upscaling' | 'uploading'>('idle');
   const inputRef = useRef<HTMLInputElement>(null);
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     if (!pick) return setError('Please select a furniture item.');
     if (!file) return setError('Please choose a video of your room.');
-    const fd = new FormData();
-    fd.set('name', name); fd.set('phone', phone); fd.set('note', note); fd.set('furnitureId', String(pick)); fd.set('video', file);
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/requests');
-    xhr.upload.onprogress = (ev) => ev.lengthComputable && setPct(Math.round((ev.loaded / ev.total) * 100));
-    xhr.onerror = () => { setPct(null); setError('Network error. Please try again.'); };
-    xhr.onload = () => {
-      let body: any = {};
-      try { body = JSON.parse(xhr.responseText); } catch { /* ignore */ }
-      if (xhr.status === 200 && body.id) onCreated(body.id);
-      else { setPct(null); setError(body.error || 'Something went wrong. Please try again.'); }
-    };
-    xhr.send(fd);
+    setPct(0); setPhase('checking');
+    try {
+      let work = file;
+      let meta: Meta | null = await readMeta(file).catch(() => null);
+      if (meta && meta.duration > maxSeconds + 0.5) throw new Error(`Please upload a video of ${maxSeconds} seconds or less (yours is ${Math.round(meta.duration)}s).`);
+
+      // iPhone (HEVC) videos, or any file this browser cannot read, are converted to a universal H.264 MP4 first.
+      if (!meta || (await isHevc(file))) {
+        setPhase('converting');
+        work = await toH264(file, (p) => setPct(Math.round(p * 100)));
+        meta = await readMeta(work).catch(() => null);
+        if (!meta) throw new Error('Could not read this video after converting it. Please try another file.');
+        setPct(0);
+      }
+      if (!(meta.duration > 0)) throw new Error('Could not read the video length. Please try another file.');
+      if (meta.duration > maxSeconds + 0.5) throw new Error(`Please upload a video of ${maxSeconds} seconds or less (yours is ${Math.round(meta.duration)}s).`);
+      // Low-resolution videos are enlarged first: the video model needs at least about 640×640 pixels.
+      if (meta.width * meta.height < MIN_PIXELS) {
+        const target = upscaleTarget(meta.width, meta.height);
+        if (!target) throw new Error(`Your video is only ${meta.width}×${meta.height} pixels, which is too small to use even after enlarging. Please record a larger video and try again.`);
+        setPhase('upscaling'); setPct(0);
+        work = await toH264(work, (p) => setPct(Math.round(p * 100)), target);
+        meta = await readMeta(work).catch(() => null);
+        if (!meta) throw new Error('Could not read this video after enlarging it. Please try another file.');
+        if (meta.width * meta.height < MIN_PIXELS) throw new Error('Could not enlarge this video enough. Please record a larger video and try again.');
+        setPct(0);
+      }
+
+      setPhase('uploading');
+      const ext = (work.name.split('.').pop() || 'mp4').toLowerCase();
+      const blob = await upload(`videos/room.${TYPES[ext] ? ext : 'mp4'}`, work, {
+        access: 'public', handleUploadUrl: '/api/upload', clientPayload: JSON.stringify({ kind: 'video' }),
+        contentType: TYPES[ext] ?? (work.type || 'video/mp4'), onUploadProgress: (p) => setPct(Math.round(p.percentage)),
+      });
+      const r = await fetch('/api/requests', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, phone, note, furnitureId: pick, videoUrl: blob.url, ...meta }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.id) throw new Error(j.error || 'Something went wrong. Please try again.');
+      onCreated(j.id);
+    } catch (err: any) {
+      setPct(null); setPhase('idle');
+      setError(err?.message || (typeof err === "string" ? err : "Something went wrong. Please try again."));
+    }
   }
 
   const busy = pct !== null;
@@ -76,7 +128,7 @@ function Form({ furniture, onCreated }: { furniture: Item[]; onCreated: (id: str
         <div className={`drop${file ? ' has' : ''}`} onClick={() => inputRef.current?.click()} role="button" tabIndex={0}
           onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}>
           {file ? <><strong>{file.name}</strong><div className="small muted">{(file.size / 1048576).toFixed(1)} MB · click to change</div></>
-            : <><strong>Click to choose a video</strong><div className="small muted">MP4, MOV or WebM · up to 100 MB · 15 seconds max works best</div></>}
+            : <><strong>Click to choose a video</strong><div className="small muted">MP4, MOV or WebM · up to 100 MB · {maxSeconds} seconds max</div></>}
         </div>
         <input ref={inputRef} type="file" accept="video/*" hidden onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </div>
@@ -85,9 +137,15 @@ function Form({ furniture, onCreated }: { furniture: Item[]; onCreated: (id: str
         <textarea id="note" maxLength={500} placeholder="e.g. Against the back wall, facing the window" value={note} onChange={(e) => setNote(e.target.value)} /></div>
 
       {error && <div className="alert err" role="alert">{error}</div>}
-      {busy && <div className="pbar" aria-label="Upload progress"><i style={{ width: `${pct}%` }} /></div>}
+      {busy && phase === 'upscaling' && <p className="muted small" style={{ marginBottom: 8 }}>Your video is low resolution, so we are enlarging it first. This can take up to a minute — please keep this page open. Enlarging cannot add detail, so the result may look softer than one made from a higher-quality recording.</p>}
+      {busy && phase === 'converting' && <p className="muted small" style={{ marginBottom: 8 }}>Your phone saved this video in a format that needs converting first. This can take up to a minute — please keep this page open.</p>}
+      {busy && <div className="pbar" aria-label="Progress"><i style={{ width: `${pct}%` }} /></div>}
       <button className="btn block" disabled={busy || furniture.length === 0} style={{ marginTop: busy ? 12 : 0 }}>
-        {busy ? (pct === 100 ? 'Starting…' : `Uploading ${pct}%`) : 'Create my video'}
+        {!busy ? 'Create my video'
+          : phase === 'converting' ? `Converting your video… ${pct}%`
+          : phase === 'upscaling' ? `Enlarging your video… ${pct}%`
+          : phase === 'checking' ? 'Checking your video…'
+          : pct === 100 ? 'Starting…' : `Uploading ${pct}%`}
       </button>
     </form>
       <aside className="card preview" aria-live="polite">

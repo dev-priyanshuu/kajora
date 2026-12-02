@@ -15,7 +15,7 @@ function range(m: ModelOption | undefined, res: string, secs = 1): string {
 }
 
 interface Initial {
-  model: string; resolution: string; publicBaseUrl?: string; generateAudio: boolean; acceptingRequests: boolean; removeBackground: boolean;
+  model: string; resolution: string; publicBaseUrl?: string; generateAudio: boolean; acceptingRequests: boolean;
   hasApiKey: boolean; apiKeyMasked: string;
 }
 
@@ -27,7 +27,6 @@ export function SettingsForm({ initial }: { initial: Initial }) {
   const [url, setUrl] = useState(initial.publicBaseUrl ?? '');
   const [audio, setAudio] = useState(initial.generateAudio);
   const [accepting, setAccepting] = useState(initial.acceptingRequests);
-  const [cutout, setCutout] = useState(initial.removeBackground);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [models, setModels] = useState<ModelOption[]>([{ id: initial.model, name: initial.model, resolutions: null, durations: null, perSecond: {} }]);
   const [live, setLive] = useState(false);
@@ -42,7 +41,7 @@ export function SettingsForm({ initial }: { initial: Initial }) {
   async function save(e: React.FormEvent) {
     e.preventDefault();
     const r = await fetch('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey, model, resolution, publicBaseUrl: url, generateAudio: audio, acceptingRequests: accepting, removeBackground: cutout }) });
+      body: JSON.stringify({ apiKey, model, resolution, publicBaseUrl: url, generateAudio: audio, acceptingRequests: accepting }) });
     const j = await r.json().catch(() => ({}));
     setMsg(r.ok ? { ok: true, text: 'Settings saved.' } : { ok: false, text: j.error || 'Save failed.' });
     if (r.ok) { setApiKey(''); router.refresh(); }
@@ -80,8 +79,6 @@ export function SettingsForm({ initial }: { initial: Initial }) {
           <div className="hint">Higher resolution costs more.</div></div>
       </div>
       <div className="field"><label className="row" style={{ gap: 8, margin: 0 }}><input type="checkbox" checked={audio} onChange={(e) => setAudio(e.target.checked)} /> Generate audio (costs more)</label></div>
-      <div className="field"><label className="row" style={{ gap: 8, margin: 0 }}><input type="checkbox" checked={cutout} onChange={(e) => setCutout(e.target.checked)} /> Remove background from furniture photos (recommended)</label>
-        <div className="hint">Sends only the furniture, on plain white, so the model cannot copy the showroom from your product photos into the customer&apos;s room. Needs macOS; elsewhere the original photos are used.</div></div>
       <div className="field"><label className="row" style={{ gap: 8, margin: 0 }}><input type="checkbox" checked={accepting} onChange={(e) => setAccepting(e.target.checked)} /> Accept new user requests</label>
         <div className="hint">Turn off to pause the public form and stop new spend.</div></div>
       {msg && <div className={`alert ${msg.ok ? 'ok' : 'err'}`}>{msg.text}</div>}

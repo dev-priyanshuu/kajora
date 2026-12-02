@@ -14,16 +14,17 @@ function Table({ title, rows, first }: { title: string; rows: any[]; first: stri
   );
 }
 
-export default function Costing() {
-  const t = get<any>(`SELECT COALESCE(SUM(cost),0) spend,
-    COALESCE(SUM(CASE WHEN created_at >= date('now','start of month') THEN cost END),0) month,
-    COALESCE(SUM(CASE WHEN created_at >= date('now') THEN cost END),0) today,
-    COALESCE(SUM(est_low),0) elow, COALESCE(SUM(CASE WHEN cost IS NOT NULL THEN est_low END),0) elow_done FROM requests`)!;
-  const col = `COUNT(*) n, SUM(status='done') done, COALESCE(SUM(cost),0) spend`;
-  const byUser = all(`SELECT user_name label, phone sub, ${col} FROM requests GROUP BY phone, user_name ORDER BY spend DESC, n DESC LIMIT 100`);
-  const byFurn = all(`SELECT furniture_name label, NULL sub, ${col} FROM requests GROUP BY furniture_name ORDER BY spend DESC, n DESC`);
-  const byDay = all(`SELECT date(created_at) label, NULL sub, ${col} FROM requests GROUP BY label ORDER BY label DESC LIMIT 30`);
-  const noCost = get<{ n: number }>(`SELECT COUNT(*) n FROM requests WHERE status='done' AND cost IS NULL`)!.n;
+export default async function Costing() {
+  const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const t = (await get<any>(`SELECT COALESCE(SUM(cost),0)::float8 spend,
+    COALESCE(SUM(cost) FILTER (WHERE created_at >= ?),0)::float8 AS month,
+    COALESCE(SUM(cost) FILTER (WHERE created_at >= ?),0)::float8 AS today FROM requests`, month, today))!;
+  const col = `COUNT(*)::int n, COUNT(*) FILTER (WHERE status = 'done')::int done, COALESCE(SUM(cost),0)::float8 spend`;
+  const byUser = await all(`SELECT user_name label, phone sub, ${col} FROM requests GROUP BY phone, user_name ORDER BY spend DESC, n DESC LIMIT 100`);
+  const byFurn = await all(`SELECT furniture_name label, NULL::text sub, ${col} FROM requests GROUP BY furniture_name ORDER BY spend DESC, n DESC`);
+  const byDay = await all(`SELECT left(created_at, 10) label, NULL::text sub, ${col} FROM requests GROUP BY left(created_at, 10) ORDER BY label DESC LIMIT 30`);
+  const noCost = (await get<{ n: number }>(`SELECT COUNT(*)::int n FROM requests WHERE status = 'done' AND cost IS NULL`))!.n;
 
   return (
     <>

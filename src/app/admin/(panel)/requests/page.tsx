@@ -1,15 +1,19 @@
 import Link from 'next/link';
 import { all } from '@/lib/db';
+import { advanceActive } from '@/lib/worker';
 import { Badge } from '../../../components/Badge';
 import { AutoRefresh } from '../../../components/AutoRefresh';
 import { usd, when, secs } from '../../../components/format';
 
+export const maxDuration = 300;
+
 export default async function Requests({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
   const { status = '', q = '' } = await searchParams;
+  await advanceActive(3);
   const where: string[] = []; const args: any[] = [];
   if (['queued', 'processing', 'done', 'failed'].includes(status)) { where.push('status = ?'); args.push(status); }
-  if (q.trim()) { where.push('(user_name LIKE ? OR phone LIKE ? OR furniture_name LIKE ?)'); const l = `%${q.trim()}%`; args.push(l, l, l); }
-  const rows = all<any>(`SELECT id, user_name, phone, furniture_name, status, stage, cost, created_at, started_at, completed_at
+  if (q.trim()) { where.push('(user_name ILIKE ? OR phone ILIKE ? OR furniture_name ILIKE ?)'); const l = `%${q.trim()}%`; args.push(l, l, l); }
+  const rows = await all<any>(`SELECT id, user_name, phone, furniture_name, status, stage, cost, created_at, started_at, completed_at
     FROM requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT 200`, ...args);
 
   return (

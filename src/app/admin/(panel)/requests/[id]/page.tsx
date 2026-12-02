@@ -1,18 +1,19 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { get } from '@/lib/db';
-import { fileUrl } from '@/lib/files';
+import { advance } from '@/lib/worker';
 import { Badge } from '../../../../components/Badge';
 import { AutoRefresh } from '../../../../components/AutoRefresh';
 import { usd, when, secs } from '../../../../components/format';
 import { RequestActions } from './RequestActions';
 
+export const maxDuration = 300;
+
 export default async function RequestDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const r = get<any>('SELECT * FROM requests WHERE id = ?', id);
+  await advance(id).catch(() => {});
+  const r = await get<any>('SELECT * FROM requests WHERE id = ?', id);
   if (!r) notFound();
-  const input = fileUrl('inputs', r.input_file);
-  const output = fileUrl('outputs', r.output_file);
   const active = r.status === 'queued' || r.status === 'processing';
 
   return (
@@ -26,8 +27,8 @@ export default async function RequestDetail({ params }: { params: Promise<{ id: 
       {r.error && <div className="alert err"><strong>Error:</strong> {r.error}</div>}
       {active && <div className="alert warn">{r.stage}</div>}
       <div className="grid g2">
-        <div className="card"><h3 style={{ marginBottom: 12 }}>Input video</h3>{input ? <video src={input} controls playsInline preload="metadata" /> : <p className="muted">Missing.</p>}</div>
-        <div className="card"><h3 style={{ marginBottom: 12 }}>Output video</h3>{output ? <video src={output} controls playsInline preload="metadata" /> : <p className="muted">{r.status === 'done' ? 'File missing.' : 'Not generated yet.'}</p>}</div>
+        <div className="card"><h3 style={{ marginBottom: 12 }}>Input video</h3><video src={r.input_url} controls playsInline preload="metadata" /></div>
+        <div className="card"><h3 style={{ marginBottom: 12 }}>Output video</h3>{r.output_url ? <video src={r.output_url} controls playsInline preload="metadata" /> : <p className="muted">{r.status === 'done' ? 'File missing.' : 'Not generated yet.'}</p>}</div>
       </div>
       <div className="grid g2" style={{ marginTop: 16 }}>
         <div className="card"><h3 style={{ marginBottom: 12 }}>Details</h3>
