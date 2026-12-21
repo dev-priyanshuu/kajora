@@ -3,7 +3,7 @@ import { all, get } from '@/lib/db';
 import { advanceActive } from '@/lib/worker';
 import { Badge } from '../../../components/Badge';
 import { AutoRefresh } from '../../../components/AutoRefresh';
-import { usd, when } from '../../../components/format';
+import { usd, when, roomSize } from '../../../components/format';
 
 export const maxDuration = 300;
 
@@ -27,7 +27,7 @@ export default async function Dashboard() {
   });
   const maxN = Math.max(1, ...series.map((s) => s.n));
   const maxC = Math.max(0.0001, ...series.map((s) => s.c));
-  const recent = await all<any>('SELECT id, user_name, furniture_name, status, cost, created_at FROM requests ORDER BY created_at DESC LIMIT 6');
+  const recent = await all<any>('SELECT id, user_name, furniture_name, room_length, room_width, room_unit, status, cost, created_at FROM requests ORDER BY created_at DESC LIMIT 6');
 
   return (
     <>
@@ -50,8 +50,8 @@ export default async function Dashboard() {
       <div className="card" style={{ marginTop: 16 }}>
         <div className="row between"><h3>Recent requests</h3><Link href="/admin/requests" className="small">View all →</Link></div>
         {recent.length === 0 ? <div className="empty">No requests yet.</div> : (
-          <div className="table-wrap"><table><thead><tr><th>User</th><th>Furniture</th><th>Status</th><th className="num">Cost</th><th>When</th></tr></thead><tbody>
-            {recent.map((r) => (<tr key={r.id}><td><Link href={`/admin/requests/${r.id}`}>{r.user_name}</Link></td><td>{r.furniture_name}</td>
+          <div className="table-wrap"><table><thead><tr><th>User</th><th>Furniture</th><th>Room size</th><th>Status</th><th className="num">Cost</th><th>When</th></tr></thead><tbody>
+            {recent.map((r) => (<tr key={r.id}><td><Link href={`/admin/requests/${r.id}`}>{r.user_name}</Link></td><td>{r.furniture_name}</td><td>{roomSize(r.room_length, r.room_width, r.room_unit)}</td>
               <td><Badge status={r.status} /></td><td className="num">{usd(r.cost)}</td><td className="muted">{when(r.created_at)}</td></tr>))}
           </tbody></table></div>)}
       </div>

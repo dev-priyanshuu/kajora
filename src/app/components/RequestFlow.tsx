@@ -4,7 +4,7 @@ import { upload } from '@vercel/blob/client';
 import { MIN_PIXELS, isHevc, toH264, upscaleTarget } from './convertVideo';
 
 interface Item { id: number; name: string; description: string; images: string[] }
-interface Status { status: 'queued' | 'processing' | 'done' | 'failed'; stage: string; error: string | null; outputUrl: string | null }
+interface Status { status: 'queued' | 'processing' | 'done' | 'failed'; stage: string; error: string | null; outputUrl: string | null; room: { length: number; width: number; unit: 'ft' | 'm' } | null }
 
 const KEY = 'roomstager:request';
 
@@ -41,6 +41,9 @@ function Form({ furniture, maxSeconds, onCreated }: { furniture: Item[]; maxSeco
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [note, setNote] = useState('');
+  const [roomLength, setRoomLength] = useState('');
+  const [roomWidth, setRoomWidth] = useState('');
+  const [roomUnit, setRoomUnit] = useState<'ft' | 'm'>('ft');
   const [pick, setPick] = useState<number | null>(null);
   const [shot, setShot] = useState(0);
   const chosen = furniture.find((f) => f.id === pick);
@@ -91,7 +94,7 @@ function Form({ furniture, maxSeconds, onCreated }: { furniture: Item[]; maxSeco
       });
       const r = await fetch('/api/requests', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, phone, note, furnitureId: pick, videoUrl: blob.url, ...meta }),
+        body: JSON.stringify({ name, phone, note, furnitureId: pick, roomLength: Number(roomLength), roomWidth: Number(roomWidth), roomUnit, videoUrl: blob.url, ...meta }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.id) throw new Error(j.error || 'Something went wrong. Please try again.');
@@ -121,6 +124,18 @@ function Form({ furniture, maxSeconds, onCreated }: { furniture: Item[]; maxSeco
             {furniture.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
         )}
+      </div>
+
+      <div className="field">
+        <label htmlFor="roomLength">Room size</label>
+        <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+          <input id="roomLength" type="number" required min="0.1" max="1000" step="any" inputMode="decimal" placeholder="Length" aria-label="Room length" value={roomLength} onChange={(e) => setRoomLength(e.target.value)} />
+          <span className="muted">×</span>
+          <input id="roomWidth" type="number" required min="0.1" max="1000" step="any" inputMode="decimal" placeholder="Width" aria-label="Room width" value={roomWidth} onChange={(e) => setRoomWidth(e.target.value)} />
+          <select aria-label="Unit" value={roomUnit} onChange={(e) => setRoomUnit(e.target.value as 'ft' | 'm')} style={{ maxWidth: 90 }}>
+            <option value="ft">ft</option><option value="m">m</option>
+          </select>
+        </div>
       </div>
 
       <div className="field">
@@ -207,6 +222,7 @@ function Tracker({ id, onReset }: { id: string; onReset: () => void }) {
       <h2>Your video is ready</h2>
       <p className="muted small" style={{ margin: '4px 0 14px' }}>AI-generated previews can differ from the real product in size and detail.</p>
       <video src={s.outputUrl} controls playsInline autoPlay muted loop />
+      {s.room && <p className="small" style={{ marginTop: 12 }}><strong>Room size:</strong> {s.room.length} × {s.room.width} {s.room.unit} ({+(s.room.length * s.room.width).toFixed(1)} {s.room.unit}²)</p>}
       <div className="row" style={{ marginTop: 16 }}>
         <a className="btn" href={s.outputUrl} download="my-room.mp4">Download video</a>
         <button className="btn secondary" onClick={onReset}>Try another</button>

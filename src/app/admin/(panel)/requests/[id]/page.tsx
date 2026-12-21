@@ -4,7 +4,7 @@ import { get } from '@/lib/db';
 import { advance } from '@/lib/worker';
 import { Badge } from '../../../../components/Badge';
 import { AutoRefresh } from '../../../../components/AutoRefresh';
-import { usd, when, secs } from '../../../../components/format';
+import { usd, when, secs, roomSize } from '../../../../components/format';
 import { RequestActions } from './RequestActions';
 
 export const maxDuration = 300;
@@ -34,7 +34,7 @@ export default async function RequestDetail({ params }: { params: Promise<{ id: 
         <div className="card"><h3 style={{ marginBottom: 12 }}>Details</h3>
           <dl className="kv">
             <dt>Name</dt><dd>{r.user_name}</dd><dt>Phone</dt><dd>{r.phone}</dd>
-            <dt>Furniture</dt><dd>{r.furniture_name}</dd><dt>User note</dt><dd>{r.note || '—'}</dd>
+            <dt>Furniture</dt><dd>{r.furniture_name}</dd><dt>Room size</dt><dd>{roomSize(r.room_length, r.room_width, r.room_unit)}</dd><dt>User note</dt><dd>{r.note || '—'}</dd>
             <dt>Model</dt><dd>{r.model ?? '—'}</dd><dt>Resolution</dt><dd>{r.resolution ?? '—'}</dd><dt>Duration</dt><dd>{r.duration ? `${r.duration}s` : '—'}</dd>
             <dt>Actual cost</dt><dd><strong>{usd(r.cost)}</strong></dd>
             <dt>Estimate</dt><dd>{r.est_low == null ? '—' : r.est_low === r.est_high ? usd(r.est_low) : `${usd(r.est_low)} – ${usd(r.est_high)}`}</dd>
